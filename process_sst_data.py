@@ -1,92 +1,70 @@
 import os
+import re
 import pandas as pd
 import numpy as np
 from pathlib import Path
 
 def process_txt_file(file_path):
     """
-    处理单个SST txt文件
-    返回处理后的DataFrame
+    解析SST txt文件中的全部时间步（支持多头信息）
+    返回 DataFrame 列表（每个时间步一个180x360矩阵）
     """
     print(f"正在处理: {file_path}")
-    
+
+    dfs = []
     try:
         with open(file_path, 'r', encoding='utf-8') as f:
             lines = f.readlines()
-        
-        # 解析第一行头信息
-        header = lines[0].strip().split()
-        month = int(header[0])
-        day = int(header[1])
-        year = int(header[2])
-        rows = int(header[3])  # 180
-        cols = int(header[5])  # 360
-        
-        # 读取数据矩阵 - 使用更灵活的解析方法
-        data = []
-        for line in lines[1:]:
-            line_text = line.strip()
-            if not line_text:  # 跳过空行
+
+        i = 0
+        header_re = re.compile(r"^\s*(\d+)\s+(\d+)\s+(\d{4})\s+(\d+)\s+rows\s+(\d+)\s+columns")
+        total_len = len(lines)
+
+        while i < total_len:
+            m = header_re.match(lines[i])
+            if not m:
+                i += 1
                 continue
-                
-            # 按固定宽度或空格分割数字
-            # 尝试处理没有空格分隔的数字（通常是-32768或-1000这样的固定宽度数字）
-            values = []
-            parts = line_text.split()
-            
-            for part in parts:
-                # 如果一个部分包含多个数字粘在一起
-                if len(part) > 6:  # 可能是多个数字连接
-                    # 尝试按6个字符分割（-32768是6个字符，-1000是5个字符，-180是4个字符）
-                    i = 0
-                    while i < len(part):
-                        # 尝试不同长度
-                        found = False
-                        for length in [6, 5, 4, 3]:
-                            if i + length <= len(part):
-                                try:
-                                    num = int(part[i:i+length])
-                                    values.append(num)
-                                    i += length
-                                    found = True
-                                    break
-                                except ValueError:
-                                    continue
-                        if not found:
-                            i += 1
-                else:
-                    try:
-                        values.append(int(part))
-                    except ValueError:
-                        continue
-            
-            data.extend(values)
-        
-        # 将数据转换为numpy数组并reshape
-        if len(data) < rows * cols:
-            print(f"警告: 数据量不足 ({len(data)} < {rows * cols}), 文件: {file_path}")
-            return None
-            
-        data_array = np.array(data[:rows * cols]).reshape(rows, cols)
-        
-        # 替换缺失值为NaN
-        data_array = data_array.astype(float)
-        data_array[data_array == -1000] = np.nan
-        data_array[data_array == -32768] = np.nan
-        
-        # 创建DataFrame
-        df = pd.DataFrame(data_array)
-        
-        # 添加元数据列
-        df.insert(0, 'year', year)
-        df.insert(1, 'month', month)
-        df.insert(2, 'day', day)
-        
-        return df
-        
+
+            month = int(m.group(1))
+            day = int(m.group(2))
+            year = int(m.group(3))
+            rows = int(m.group(4))
+            cols = int(m.group(5))
+            i += 1
+
+            # 收集该时间步的数据，直到 rows*cols 填满
+            data = []
+            while i < total_len and len(data) < rows * cols:
+                line_text = lines[i].strip()
+                i += 1
+                if not line_text:
+                    continue
+                # 用正则提取整数，处理粘连情况
+                nums = re.findall(r"-?\d+", line_text)
+                if nums:
+                    data.extend(int(x) for x in nums)
+
+            if len(data) < rows * cols:
+                print(f"警告: {file_path} 时间步 {year}-{month}-{day} 数据不足 {len(data)}/{rows*cols}")
+                continue
+
+            data_array = np.array(data[:rows * cols], dtype=float).reshape(rows, cols)
+            # 缺失值处理
+            data_array[data_array == -1000] = np.nan
+            data_array[data_array == -32768] = np.nan
+
+            df = pd.DataFrame(data_array)
+            df.insert(0, 'year', year)
+            df.insert(1, 'month', month)
+            df.insert(2, 'day', day)
+            dfs.append(df)
+
+        return dfs
+
     except Exception as e:
         print(f"处理文件 {file_path} 时出错: {str(e)}")
-        return None
+        return []
 
 def process_all_files(raw_data_dir, output_dir):
     """
@@ -115,8 +93,8 @@ def process_all_files(raw_data_dir, output_dir):
     
     # 处理每个文件
     for txt_file in txt_files:
-        df = process_txt_file(txt_file)
-        if df is not None:
+        dfs = process_txt_file(txt_file)
+        for df in dfs:
             all_data.append(df)
     
     if not all_data:
